@@ -1,0 +1,769 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'omunenefarouk69@gmail.com';
+    }
+
+    function businessPath(businessId) {
+      return /databases/$(database)/documents/businesses/$(businessId);
+    }
+
+    function memberPath(businessId, uid) {
+      return /databases/$(database)/documents/businesses/$(businessId)/members/$(uid);
+    }
+
+    function productPath(businessId, productId) {
+      return /databases/$(database)/documents/businesses/$(businessId)/products/$(productId);
+    }
+
+    function invitePath(inviteId) {
+      return /databases/$(database)/documents/invites/$(inviteId);
+    }
+
+    function isActiveMember(businessId) {
+      return isVerified()
+        && exists(memberPath(businessId, request.auth.uid))
+        && get(memberPath(businessId, request.auth.uid)).data.status == 'active';
+    }
+
+    function hasBusinessRole(businessId, roles) {
+      return isActiveMember(businessId)
+        && get(memberPath(businessId, request.auth.uid)).data.role in roles;
+    }
+
+    function isNonNegNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isPosNumber(val) {
+      return (val is int || val is float) && val > 0;
+    }
+
+    function isNumber(val) {
+      return val is int || val is float;
+    }
+
+    function isDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'activeBusinessId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'activeBusinessId', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.activeBusinessId is string && data.activeBusinessId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBusiness(data) {
+      return data.keys().hasAll(['name', 'businessType', 'currency', 'location', 'ownerId', 'seeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'businessType', 'currency', 'location', 'ownerId', 'seeded', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.businessType in ['retail', 'restaurant_cafe', 'supermarket_wholesale', 'clothing_fashion', 'agricultural_produce', 'hardware', 'general']
+        && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 6
+        && data.location is string && data.location.size() <= 100
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.seeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessMember(data, businessId, memberUid) {
+      return data.keys().hasAll(['uid', 'businessId', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'businessId', 'displayName', 'role', 'status', 'inviteId', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == memberUid && isValidId(data.uid)
+        && data.businessId is string && data.businessId == businessId && isValidId(data.businessId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['owner', 'manager', 'sales_attendant', 'storekeeper']
+        && data.status in ['active', 'suspended']
+        && (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['businessId', 'businessName', 'invitedEmail', 'role', 'invitedBy', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['businessId', 'businessName', 'invitedEmail', 'role', 'invitedBy', 'status', 'createdAt', 'updatedAt'])
+        && data.businessId is string && isValidId(data.businessId)
+        && data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 100
+        && data.invitedEmail is string && data.invitedEmail.size() >= 3 && data.invitedEmail.size() <= 150
+        && data.role in ['manager', 'sales_attendant', 'storekeeper']
+        && data.invitedBy is string && isValidId(data.invitedBy)
+        && data.status in ['pending', 'accepted', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'name', 'sku', 'category', 'variation', 'unit', 'qualityGrade',
+          'openingStock', 'currentStock', 'reorderLevel', 'buyingPrice', 'sellingPrice',
+          'damagedStock', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'name', 'sku', 'category', 'variation', 'unit', 'qualityGrade',
+          'openingStock', 'currentStock', 'reorderLevel', 'buyingPrice', 'sellingPrice',
+          'damagedStock', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.businessId is string && data.businessId == businessId && isValidId(data.businessId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.variation is string && data.variation.size() <= 100
+        && data.unit in ['pcs', 'kg', 'g', 'L', 'cartons', 'packets', 'pairs', 'bags', 'boxes']
+        && data.qualityGrade in ['Prime / Grade A', 'Standard', 'Perishable', 'Clearance / Seconds']
+        && isNonNegNumber(data.openingStock)
+        && isNonNegNumber(data.currentStock)
+        && isNonNegNumber(data.reorderLevel)
+        && isNonNegNumber(data.buyingPrice)
+        && isNonNegNumber(data.sellingPrice)
+        && isNonNegNumber(data.damagedStock)
+        && data.status in ['active', 'archived']
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'receiptNumber', 'productId', 'productName', 'variation', 'unit',
+          'quantity', 'unitPrice', 'buyingPriceAtSale', 'totalAmount', 'paymentMethod',
+          'customerName', 'saleDate', 'status', 'returnReason', 'recordedBy', 'recordedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'receiptNumber', 'productId', 'productName', 'variation', 'unit',
+          'quantity', 'unitPrice', 'buyingPriceAtSale', 'totalAmount', 'paymentMethod',
+          'customerName', 'saleDate', 'status', 'returnReason', 'recordedBy', 'recordedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.businessId is string && data.businessId == businessId && isValidId(data.businessId)
+        && data.receiptNumber is string && data.receiptNumber.size() >= 2 && data.receiptNumber.size() <= 40
+        && data.productId is string && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
+        && data.variation is string && data.variation.size() <= 100
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20
+        && isPosNumber(data.quantity)
+        && isNonNegNumber(data.unitPrice)
+        && isNonNegNumber(data.buyingPriceAtSale)
+        && isNonNegNumber(data.totalAmount)
+        && data.paymentMethod in ['Cash', 'Mobile Money', 'Bank Transfer', 'Credit']
+        && data.customerName is string && data.customerName.size() <= 100
+        && isDateString(data.saleDate)
+        && data.status in ['completed', 'returned']
+        && data.returnReason is string && data.returnReason.size() <= 250
+        && data.recordedBy is string && isValidId(data.recordedBy)
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchase(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'productId', 'productName', 'variation', 'unit',
+          'supplierName', 'supplierContact', 'quantity', 'unitCost', 'totalCost',
+          'status', 'receivedDate', 'notes', 'recordedBy', 'recordedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'productId', 'productName', 'variation', 'unit',
+          'supplierName', 'supplierContact', 'quantity', 'unitCost', 'totalCost',
+          'status', 'receivedDate', 'notes', 'recordedBy', 'recordedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.businessId is string && data.businessId == businessId && isValidId(data.businessId)
+        && data.productId is string && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
+        && data.variation is string && data.variation.size() <= 100
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 100
+        && data.supplierContact is string && data.supplierContact.size() <= 80
+        && isPosNumber(data.quantity)
+        && isNonNegNumber(data.unitCost)
+        && isNonNegNumber(data.totalCost)
+        && data.status in ['pending', 'received', 'cancelled']
+        && isDateString(data.receivedDate)
+        && data.notes is string && data.notes.size() <= 250
+        && data.recordedBy is string && isValidId(data.recordedBy)
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockMovement(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'productId', 'productName', 'variation', 'unit',
+          'movementType', 'quantityDelta', 'previousBalance', 'newBalance',
+          'referenceId', 'reason', 'performedBy', 'performedByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'productId', 'productName', 'variation', 'unit',
+          'movementType', 'quantityDelta', 'previousBalance', 'newBalance',
+          'referenceId', 'reason', 'performedBy', 'performedByName', 'createdAt'
+        ])
+        && data.businessId is string && data.businessId == businessId && isValidId(data.businessId)
+        && data.productId is string && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
+        && data.variation is string && data.variation.size() <= 100
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20
+        && data.movementType in ['opening', 'purchase_in', 'sale_out', 'return_in', 'wastage_out', 'adjustment']
+        && isNumber(data.quantityDelta)
+        && isNonNegNumber(data.previousBalance)
+        && isNonNegNumber(data.newBalance)
+        && data.referenceId is string && data.referenceId.size() <= 128
+        && data.reason is string && data.reason.size() <= 250
+        && data.performedBy is string && isValidId(data.performedBy)
+        && data.performedByName is string && data.performedByName.size() >= 1 && data.performedByName.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdjustment(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'productId', 'productName', 'variation', 'unit',
+          'adjustmentType', 'quantityDelta', 'estimatedValueLoss', 'qualityCondition',
+          'reason', 'status', 'requestedBy', 'requestedByName',
+          'reviewedBy', 'reviewedByName', 'reviewNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'productId', 'productName', 'variation', 'unit',
+          'adjustmentType', 'quantityDelta', 'estimatedValueLoss', 'qualityCondition',
+          'reason', 'status', 'requestedBy', 'requestedByName',
+          'reviewedBy', 'reviewedByName', 'reviewNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.businessId is string && data.businessId == businessId && isValidId(data.businessId)
+        && data.productId is string && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
+        && data.variation is string && data.variation.size() <= 100
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20
+        && data.adjustmentType in ['damaged', 'expired', 'spoiled', 'count_correction', 'write_off']
+        && isNumber(data.quantityDelta) && data.quantityDelta != 0
+        && isNonNegNumber(data.estimatedValueLoss)
+        && data.qualityCondition is string && data.qualityCondition.size() <= 100
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.requestedBy is string && isValidId(data.requestedBy)
+        && data.requestedByName is string && data.requestedByName.size() >= 1 && data.requestedByName.size() <= 100
+        && data.reviewedBy is string && data.reviewedBy.size() <= 128
+        && data.reviewedByName is string && data.reviewedByName.size() <= 100
+        && data.reviewNotes is string && data.reviewNotes.size() <= 250
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'category', 'description', 'amount', 'expenseDate',
+          'paymentMethod', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'category', 'description', 'amount', 'expenseDate',
+          'paymentMethod', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.businessId is string && data.businessId == businessId && isValidId(data.businessId)
+        && data.category in [
+          'Transport & Delivery', 'Rent & Utilities', 'Staff & Wages',
+          'Packaging & Supplies', 'Maintenance', 'Other Operating'
+        ]
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 200
+        && isPosNumber(data.amount)
+        && isDateString(data.expenseDate)
+        && data.paymentMethod in ['Cash', 'Mobile Money', 'Bank Transfer']
+        && data.recordedBy is string && isValidId(data.recordedBy)
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'actorUid', 'actorName', 'actorRole', 'action',
+          'entityType', 'entityId', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'actorUid', 'actorName', 'actorRole', 'action',
+          'entityType', 'entityId', 'summary', 'createdAt'
+        ])
+        && data.businessId is string && data.businessId == businessId && isValidId(data.businessId)
+        && data.actorUid is string && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100
+        && data.actorRole in ['owner', 'manager', 'sales_attendant', 'storekeeper']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 60
+        && data.entityType in ['product', 'sale', 'purchase', 'adjustment', 'expense', 'member', 'business']
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // /users/{userId} — Strict PII Isolation
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isBootstrappedAdmin());
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeBusinessId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // /invites/{inviteId} — Email-Scoped Staff Invitations
+    // =========================================================================
+    match /invites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId) && (
+        existing().invitedEmail == request.auth.token.email
+        || existing().invitedBy == request.auth.uid
+        || isBootstrappedAdmin()
+      );
+      allow list: if isVerified() && (
+        existing().invitedEmail == request.auth.token.email
+        || existing().invitedBy == request.auth.uid
+        || isBootstrappedAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().invitedBy == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasBusinessRole(incoming().businessId, ['owner', 'manager']);
+      allow update: if isVerified()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().businessId == existing().businessId
+        && incoming().businessName == existing().businessName
+        && incoming().invitedEmail == existing().invitedEmail
+        && incoming().role == existing().role
+        && incoming().invitedBy == existing().invitedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && (
+          // Action: Invited staff member accepts invite atomically with member creation
+          (
+            incoming().invitedEmail == request.auth.token.email
+            && incoming().status == 'accepted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && existsAfter(memberPath(existing().businessId, request.auth.uid))
+          )
+          // Action: Owner or Manager revokes pending invite
+          || (
+            hasBusinessRole(existing().businessId, ['owner', 'manager'])
+            && incoming().status == 'revoked'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // /businesses/{businessId} — Workspace Master Gate
+    // =========================================================================
+    match /businesses/{businessId} {
+      allow get: if isVerified() && isValidId(businessId) && (
+        isActiveMember(businessId)
+        || existing().ownerId == request.auth.uid
+        || isBootstrappedAdmin()
+      );
+      allow list: if isVerified() && (
+        existing().ownerId == request.auth.uid
+        || isBootstrappedAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().seeded == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (hasBusinessRole(businessId, ['owner']) || isBootstrappedAdmin())
+        && (
+          // Action: Update business profile
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'businessType', 'currency', 'location', 'updatedAt'])
+          // Action: Mark starter data seeded once
+          || (
+            existing().seeded == false
+            && incoming().seeded == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // /businesses/{businessId}/members/{memberUid} — Role Assignments
+      // -----------------------------------------------------------------------
+      match /members/{memberUid} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(memberUid) && (
+          isActiveMember(businessId)
+          || request.auth.uid == memberUid
+          || isBootstrappedAdmin()
+        );
+        allow list: if isVerified() && (
+          isActiveMember(businessId)
+          || isBootstrappedAdmin()
+        );
+        allow create: if isVerified()
+          && isValidId(businessId)
+          && isValidId(memberUid)
+          && isValidBusinessMember(incoming(), businessId, memberUid)
+          && incoming().status == 'active'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Business creator registers themselves as initial owner
+            (
+              memberUid == request.auth.uid
+              && incoming().role == 'owner'
+              && existsAfter(businessPath(businessId))
+              && getAfter(businessPath(businessId)).data.ownerId == request.auth.uid
+            )
+            // Action: Invited staff member redeems verified invite atomically
+            || (
+              memberUid == request.auth.uid
+              && 'inviteId' in incoming()
+              && isValidId(incoming().inviteId)
+              && exists(invitePath(incoming().inviteId))
+              && get(invitePath(incoming().inviteId)).data.invitedEmail == request.auth.token.email
+              && get(invitePath(incoming().inviteId)).data.businessId == businessId
+              && get(invitePath(incoming().inviteId)).data.role == incoming().role
+              && get(invitePath(incoming().inviteId)).data.status == 'pending'
+              && getAfter(invitePath(incoming().inviteId)).data.status == 'accepted'
+            )
+          );
+        allow update: if isVerified()
+          && isValidId(businessId)
+          && isValidId(memberUid)
+          && isValidBusinessMember(incoming(), businessId, memberUid)
+          && incoming().uid == existing().uid
+          && incoming().businessId == existing().businessId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Owner updates non-owner member role or status
+            (
+              (hasBusinessRole(businessId, ['owner']) || isBootstrappedAdmin())
+              && memberUid != get(businessPath(businessId)).data.ownerId
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'updatedAt'])
+            )
+            // Action: Member updates own display name only
+            || (
+              request.auth.uid == memberUid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // /businesses/{businessId}/products/{productId}
+      // -----------------------------------------------------------------------
+      match /products/{productId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(productId) && (
+          isActiveMember(businessId) || isBootstrappedAdmin()
+        );
+        allow list: if isVerified() && (
+          isActiveMember(businessId) || isBootstrappedAdmin()
+        );
+        allow create: if isVerified()
+          && isValidId(businessId)
+          && isValidId(productId)
+          && isValidProduct(incoming(), businessId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (hasBusinessRole(businessId, ['owner', 'manager', 'storekeeper']) || isBootstrappedAdmin());
+        allow update: if isVerified()
+          && isValidId(businessId)
+          && isValidId(productId)
+          && isValidProduct(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Owner/Manager full product catalog & balance edit
+            (
+              (hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin())
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'sku', 'category', 'variation', 'unit', 'qualityGrade',
+                'reorderLevel', 'buyingPrice', 'sellingPrice', 'currentStock',
+                'damagedStock', 'status', 'updatedAt'
+              ])
+            )
+            // Action: Storekeeper edits product details or updates stock on delivery
+            || (
+              hasBusinessRole(businessId, ['storekeeper'])
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'sku', 'category', 'variation', 'unit', 'qualityGrade',
+                'reorderLevel', 'buyingPrice', 'currentStock', 'updatedAt'
+              ])
+            )
+            // Action: Sales attendant updates currentStock strictly during recorded sale or return
+            || (
+              hasBusinessRole(businessId, ['sales_attendant'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // /businesses/{businessId}/sales/{saleId}
+      // -----------------------------------------------------------------------
+      match /sales/{saleId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(saleId) && (
+          hasBusinessRole(businessId, ['owner', 'manager', 'sales_attendant']) || isBootstrappedAdmin()
+        );
+        allow list: if isVerified() && (
+          hasBusinessRole(businessId, ['owner', 'manager', 'sales_attendant']) || isBootstrappedAdmin()
+        );
+        allow create: if isVerified()
+          && isValidId(businessId)
+          && isValidId(saleId)
+          && isValidSale(incoming(), businessId)
+          && incoming().recordedBy == request.auth.uid
+          && incoming().status == 'completed'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (hasBusinessRole(businessId, ['owner', 'manager', 'sales_attendant']) || isBootstrappedAdmin())
+          && exists(productPath(businessId, incoming().productId));
+        allow update: if isVerified()
+          && isValidId(businessId)
+          && isValidId(saleId)
+          && isValidSale(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().receiptNumber == existing().receiptNumber
+          && incoming().productId == existing().productId
+          && incoming().recordedBy == existing().recordedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status == 'completed'
+          && incoming().status == 'returned'
+          && incoming().returnReason.size() >= 3
+          && (hasBusinessRole(businessId, ['owner', 'manager', 'sales_attendant']) || isBootstrappedAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'returnReason', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // /businesses/{businessId}/purchases/{purchaseId}
+      // -----------------------------------------------------------------------
+      match /purchases/{purchaseId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(purchaseId) && (
+          hasBusinessRole(businessId, ['owner', 'manager', 'storekeeper']) || isBootstrappedAdmin()
+        );
+        allow list: if isVerified() && (
+          hasBusinessRole(businessId, ['owner', 'manager', 'storekeeper']) || isBootstrappedAdmin()
+        );
+        allow create: if isVerified()
+          && isValidId(businessId)
+          && isValidId(purchaseId)
+          && isValidPurchase(incoming(), businessId)
+          && incoming().recordedBy == request.auth.uid
+          && incoming().status in ['pending', 'received']
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (hasBusinessRole(businessId, ['owner', 'manager', 'storekeeper']) || isBootstrappedAdmin())
+          && exists(productPath(businessId, incoming().productId));
+        allow update: if isVerified()
+          && isValidId(businessId)
+          && isValidId(purchaseId)
+          && isValidPurchase(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().productId == existing().productId
+          && incoming().recordedBy == existing().recordedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status == 'pending'
+          && incoming().status in ['received', 'cancelled']
+          && (hasBusinessRole(businessId, ['owner', 'manager', 'storekeeper']) || isBootstrappedAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedDate', 'notes', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // /businesses/{businessId}/stockMovements/{movementId} — Append-Only
+      // -----------------------------------------------------------------------
+      match /stockMovements/{movementId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(movementId) && (
+          isActiveMember(businessId) || isBootstrappedAdmin()
+        );
+        allow list: if isVerified() && (
+          isActiveMember(businessId) || isBootstrappedAdmin()
+        );
+        allow create: if isVerified()
+          && isValidId(businessId)
+          && isValidId(movementId)
+          && isValidStockMovement(incoming(), businessId)
+          && incoming().performedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isActiveMember(businessId) || isBootstrappedAdmin());
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // /businesses/{businessId}/adjustments/{adjustmentId} — Approval Gate
+      // -----------------------------------------------------------------------
+      match /adjustments/{adjustmentId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(adjustmentId) && (
+          isActiveMember(businessId) || isBootstrappedAdmin()
+        );
+        allow list: if isVerified() && (
+          isActiveMember(businessId) || isBootstrappedAdmin()
+        );
+        allow create: if isVerified()
+          && isValidId(businessId)
+          && isValidId(adjustmentId)
+          && isValidAdjustment(incoming(), businessId)
+          && incoming().requestedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(productPath(businessId, incoming().productId))
+          && (
+            // Storekeeper or Sales Attendant may only submit pending requests
+            (
+              hasBusinessRole(businessId, ['storekeeper', 'sales_attendant'])
+              && incoming().status == 'pending'
+              && incoming().reviewedBy == ''
+              && incoming().reviewedByName == ''
+            )
+            // Owner or Manager may submit pending or immediately approved adjustments
+            || (
+              (hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin())
+              && (
+                (incoming().status == 'pending' && incoming().reviewedBy == '')
+                || (incoming().status == 'approved' && incoming().reviewedBy == request.auth.uid)
+              )
+            )
+          );
+        allow update: if isVerified()
+          && isValidId(businessId)
+          && isValidId(adjustmentId)
+          && isValidAdjustment(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().productId == existing().productId
+          && incoming().requestedBy == existing().requestedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status == 'pending'
+          && incoming().status in ['approved', 'rejected']
+          && incoming().reviewedBy == request.auth.uid
+          && (hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'reviewedBy', 'reviewedByName', 'reviewNotes', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // /businesses/{businessId}/expenses/{expenseId} — Financial Restricted
+      // -----------------------------------------------------------------------
+      match /expenses/{expenseId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(expenseId) && (
+          hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin()
+        );
+        allow list: if isVerified() && (
+          hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin()
+        );
+        allow create: if isVerified()
+          && isValidId(businessId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming(), businessId)
+          && incoming().recordedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin());
+        allow update: if isVerified()
+          && isValidId(businessId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().recordedBy == existing().recordedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'description', 'amount', 'expenseDate', 'paymentMethod', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(expenseId) && (
+          hasBusinessRole(businessId, ['owner']) || isBootstrappedAdmin()
+        );
+      }
+
+      // -----------------------------------------------------------------------
+      // /businesses/{businessId}/auditLogs/{logId} — Strictly Immutable
+      // -----------------------------------------------------------------------
+      match /auditLogs/{logId} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(logId) && (
+          hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin()
+        );
+        allow list: if isVerified() && (
+          hasBusinessRole(businessId, ['owner', 'manager']) || isBootstrappedAdmin()
+        );
+        allow create: if isVerified()
+          && isValidId(businessId)
+          && isValidId(logId)
+          && isValidAuditLog(incoming(), businessId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isActiveMember(businessId) || isBootstrappedAdmin());
+        allow update, delete: if false;
+      }
+    }
+  }
+}

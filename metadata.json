@@ -1,0 +1,6 @@
+{
+  "name": "StockWise",
+  "description": "Inventory, sales, quality, expenses, and business records management system with role-based access control and immutable audit trails.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
